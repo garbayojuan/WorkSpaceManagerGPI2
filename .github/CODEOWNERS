@@ -1,0 +1,11 @@
+# Propiedad por dominio para habilitar revisiones y trabajo en paralelo
+/services/api-gateway/              @garbayojuan
+/services/audit-service/            @garbayojuan
+/services/booking-service/          @garbayojuan
+/services/identity-service/         @garbayojuan
+/services/space-management-service/ @garbayojuan
+/packages/shared/                   @garbayojuan
+/clients/web-app/                   @garbayojuan
+/clients/mobile-app/                @garbayojuan
+/infra/                             @garbayojuan
+/.github/                           @garbayojuan
