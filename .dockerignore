@@ -1,0 +1,10 @@
+.git
+.github
+docs
+infra
+clients
+**/bin
+**/obj
+**/node_modules
+*.md
+*.log
