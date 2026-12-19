@@ -4,11 +4,12 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <RootNamespace>WorkSpaceManager.SpaceManagementService</RootNamespace>
-    <AssemblyName>WorkSpaceManager.SpaceManagementService</AssemblyName>
+    <RootNamespace>WorkSpaceManager.IdentityService</RootNamespace>
+    <AssemblyName>WorkSpaceManager.IdentityService</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="8.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.0" />
@@ -18,12 +19,14 @@
     </PackageReference>
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="8.0.0" />
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.5.0" />
+    <PackageReference Include="Serilog.AspNetCore" Version="8.0.0" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.0.0" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Shared\Models\Models.csproj" />
-    <ProjectReference Include="..\..\Shared\DTOs\DTOs.csproj" />
-    <ProjectReference Include="..\..\Shared\Common\Common.csproj" />
+    <ProjectReference Include="../../packages/shared/Models/Models.csproj" />
+    <ProjectReference Include="../../packages/shared/DTOs/DTOs.csproj" />
+    <ProjectReference Include="../../packages/shared/Common/Common.csproj" />
   </ItemGroup>
 
 </Project>
