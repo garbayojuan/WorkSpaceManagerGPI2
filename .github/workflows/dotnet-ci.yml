@@ -1,0 +1,120 @@
+name: Dotnet CI
+on:
+  push:
+    branches: ["master"]
+    paths:
+      - "services/**"
+      - "packages/**"
+      - "tests/**"
+      - "Directory.Packages.props"
+      - "WorkSpaceManager.sln"
+      - ".github/workflows/dotnet-ci.yml"
+  pull_request:
+    branches: ["master"]
+    paths:
+      - "services/**"
+      - "packages/**"
+      - "tests/**"
+      - "Directory.Packages.props"
+      - "WorkSpaceManager.sln"
+      - ".github/workflows/dotnet-ci.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  DOTNET_VERSION: "8.0.x"
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+jobs:
+  unit-tests:
+    name: Unit Tests (isolated)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+      - name: Restore UnitTests
+        run: dotnet restore tests/UnitTests/UnitTests.csproj
+      - name: Run UnitTests
+        run: dotnet test tests/UnitTests/UnitTests.csproj --configuration Release --no-restore --logger "trx;LogFileName=unit-tests.trx" --results-directory TestResults/unit
+      - name: Upload UnitTests artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results
+          path: TestResults/unit/
+          retention-days: 14
+  integration-tests:
+    name: Integration Tests (isolated)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+      - name: Restore IntegrationTests
+        run: dotnet restore tests/IntegrationTests/IntegrationTests.csproj
+      - name: Run IntegrationTests with coverage
+        run: dotnet test tests/IntegrationTests/IntegrationTests.csproj --configuration Release --no-restore --collect:"XPlat Code Coverage" --logger "trx;LogFileName=integration-tests.trx" --results-directory TestResults/integration -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+      - name: Upload IntegrationTests artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-results
+          path: TestResults/integration/
+          retention-days: 14
+  build-services:
+    name: Build Solution (5 services + 3 shared)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+      - name: Restore solution
+        run: dotnet restore WorkSpaceManager.sln
+      - name: Build solution (Release)
+        run: dotnet build WorkSpaceManager.sln --configuration Release --no-restore
+  sonarcloud-analysis:
+    name: Quality Gate (SonarCloud)
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+      - name: Run SonarCloud scan (if SONAR_TOKEN configured)
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::notice::SONAR_TOKEN no configurado; vincula el repo en SonarCloud y añade el secret para activar el analisis."
+            echo "### SonarCloud" >> "$GITHUB_STEP_SUMMARY"
+            echo "Pendiente de configurar secret SONAR_TOKEN." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          ORG="${SONAR_ORGANIZATION:-garbayojuan}"
+          KEY="${SONAR_PROJECT_KEY:-garbayojuan_WorkSpaceManagerGPI2}"
+          dotnet tool install --global dotnet-sonarscanner
+          dotnet sonarscanner begin /k:"$KEY" /o:"$ORG" /d:sonar.token="$SONAR_TOKEN" /d:sonar.host.url="https://sonarcloud.io" /d:sonar.cs.opencover.reportsPaths="**/coverage.opencover.xml"
+          dotnet build WorkSpaceManager.sln --configuration Release
+          dotnet test WorkSpaceManager.sln --configuration Release --no-build --collect:"XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=opencover
+          dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"

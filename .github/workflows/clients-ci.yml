@@ -1,0 +1,42 @@
+name: Clients CI
+on:
+  push:
+    branches: ["master"]
+    paths:
+      - "clients/**"
+      - ".github/workflows/clients-ci.yml"
+  pull_request:
+    branches: ["master"]
+    paths:
+      - "clients/**"
+      - ".github/workflows/clients-ci.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  client-ci:
+    name: Client CI (${{ matrix.app }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ["web-app", "mobile-app"]
+    defaults:
+      run:
+        working-directory: clients/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "18.19.1"
+          cache: "npm"
+          cache-dependency-path: clients/${{ matrix.app }}/package-lock.json
+      - name: Install dependencies reproducibly (npm ci)
+        run: npm ci --ignore-scripts --legacy-peer-deps --no-audit
+      - name: Report available scripts
+        run: |
+          echo "### Client: ${{ matrix.app }}" >> "$GITHUB_STEP_SUMMARY"
+          npm run >> "$GITHUB_STEP_SUMMARY"
+      - name: Dependency audit (high/critical)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high

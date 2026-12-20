@@ -1,0 +1,28 @@
+name: Infra Check
+on:
+  push:
+    branches: ["master"]
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra-check.yml"
+  pull_request:
+    branches: ["master"]
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra-check.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate-compose:
+    name: Validate Docker Compose
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose syntax
+        run: docker compose -f infra/keycloak/docker-compose.yml config -q
+      - name: Audit deprecated keys and unpinned tags
+        run: |
+          echo "### Infraestructura (docker-compose.yml)" >> "$GITHUB_STEP_SUMMARY"
+          if grep -n "^version:" infra/keycloak/docker-compose.yml; then echo "- Aviso: atributo obsoleto version detectado en Compose v2." >> "$GITHUB_STEP_SUMMARY"; fi
+          if grep -n ":latest" infra/keycloak/docker-compose.yml; then echo "- Aviso: imagen sin etiqueta fija (:latest) detectada." >> "$GITHUB_STEP_SUMMARY"; fi
