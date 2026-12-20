@@ -49,7 +49,7 @@ bld/
 *.nupkg
 *.snupkg
 .nuget/
-packages/
+# packages/ (desactivado: PackageReference y carpeta fuente packages/shared/)
 project.lock.json
 project.fragment.lock.json
 artifacts/
@@ -155,3 +155,6 @@ coverage/
 *.swp
 *.swo
 *~
+
+# SBOM local outputs
+sbom/
