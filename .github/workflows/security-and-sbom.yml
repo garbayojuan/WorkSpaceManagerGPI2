@@ -1,0 +1,105 @@
+name: Security, Clean Code, Churn & SBOM
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  secrets-scan:
+    name: Secrets Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks (redacted audit)
+        run: |
+          mkdir -p sbom
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source=/repo --report-format=json --report-path=/repo/sbom/gitleaks-report.json --redact --exit-code=0
+          python3 -c "import json,os; p=\"sbom/gitleaks-report.json\"; d=json.load(open(p)) if os.path.exists(p) else []; q=chr(96); print(\"### Gitleaks\"); print(\"- Hallazgos (redactados): **\"+str(len(d))+\"**\"); [print(\"- \"+q+str(x.get(\"RuleID\"))+q+\" en \"+q+str(x.get(\"File\"))+\":\"+str(x.get(\"StartLine\"))+q) for x in d[:20]]" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Gitleaks report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: sbom/gitleaks-report.json
+          retention-days: 14
+  clean-code:
+    name: Clean Code (dotnet format)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+      - name: Restore solution
+        run: dotnet restore WorkSpaceManager.sln
+      - name: Check formatting and analyzers
+        run: |
+          mkdir -p sbom
+          set +e
+          dotnet format WorkSpaceManager.sln --verify-no-changes --severity warn --verbosity minimal > sbom/clean-code-report.txt 2>&1
+          CODE=$?
+          set -e
+          echo "### Clean Code (dotnet format)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$CODE" -eq 0 ]; then echo "- Sin incumplimientos de formato/estilo." >> "$GITHUB_STEP_SUMMARY"; else echo "- Se detectaron incidencias de formato/estilo (exit code $CODE). Ver artefacto clean-code-report." >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload Clean Code report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-code-report
+          path: sbom/clean-code-report.txt
+          retention-days: 14
+  code-churn:
+    name: Code Churn
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Generate Code Churn reports
+        run: |
+          mkdir -p sbom
+          python3 scripts/code_churn.py HEAD sbom/code-churn-total.md sbom/code-churn-total.json
+          cat sbom/code-churn-total.md >> "$GITHUB_STEP_SUMMARY"
+          if git rev-parse --verify baseline-original >/dev/null 2>&1; then python3 scripts/code_churn.py baseline-original..HEAD sbom/code-churn-since-baseline.md sbom/code-churn-since-baseline.json; cat sbom/code-churn-since-baseline.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload Code Churn artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: code-churn-reports
+          path: sbom/code-churn*
+          retention-days: 14
+  sbom-and-changes:
+    name: SBOM (Syft) & Change Detection
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+      - name: Install Syft
+        run: curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sudo sh -s -- -b /usr/local/bin && syft version
+      - name: Generate SBOMs (services, clients, compose images)
+        run: |
+          bash scripts/generate_sbom.sh sbom --with-images
+          cat sbom/sbom-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Detect dependency changes vs baseline
+        run: |
+          if [ -f sbom-baseline/workspacemanager-all.cdx.json ]; then python3 scripts/sbom_diff.py sbom-baseline/workspacemanager-all.cdx.json sbom/workspacemanager-all.cdx.json sbom/sbom-diff.md sbom/sbom-diff.json; cat sbom/sbom-diff.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload SBOM artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-cyclonedx-spdx
+          path: sbom/
+          retention-days: 30
