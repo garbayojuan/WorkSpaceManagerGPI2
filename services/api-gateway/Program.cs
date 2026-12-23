@@ -99,14 +99,6 @@ app.Use(async (context, next) =>
     Console.WriteLine($"[API Gateway] {method} {path} - Status: {context.Response.StatusCode}");
 });
 
-// Health check endpoint
-app.MapGet("/health", () => Results.Ok(new
-{
-    status = "Healthy",
-    service = "API Gateway",
-    timestamp = DateTime.UtcNow
-}));
-
 // Gateway info endpoint
 app.MapGet("/", () => Results.Ok(new
 {
@@ -128,6 +120,18 @@ app.MapGet("/", () => Results.Ok(new
     },
     documentation = "Refer to individual service Swagger documentation"
 }));
+
+// Health check endpoint (short-circuit before Ocelot)
+app.Use(async (context, next) =>
+{
+    if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path.Equals("/health", StringComparison.OrdinalIgnoreCase))
+    {
+        context.Response.StatusCode = StatusCodes.Status200OK;
+        await context.Response.WriteAsJsonAsync(new { status = "Healthy", service = "API Gateway", timestamp = DateTime.UtcNow });
+        return;
+    }
+    await next();
+});
 
 // Use Ocelot
 await app.UseOcelot();
