@@ -9,5 +9,5 @@ RUN dotnet publish services/api-gateway/ApiGateway.csproj -c Release --no-restor
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
-EXPOSE 8080
+EXPOSE 5000
 ENTRYPOINT ["dotnet", "WorkSpaceManager.ApiGateway.dll"]

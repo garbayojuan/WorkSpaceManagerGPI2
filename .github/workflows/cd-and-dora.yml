@@ -105,7 +105,7 @@ jobs:
             exit 0
           fi
           docker rm -f api-gw-smoke >/dev/null 2>&1 || true
-          docker run -d --name api-gw-smoke -e ASPNETCORE_ENVIRONMENT=Production -e ASPNETCORE_URLS=http://+:8080 -p 127.0.0.1:18080:8080 "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
+          docker run -d --name api-gw-smoke -e ASPNETCORE_ENVIRONMENT=Production -e ASPNETCORE_URLS=http://+:5000 -p 127.0.0.1:18080:5000 "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
           OK=false
           for i in $(seq 1 20); do
             if BODY=$(curl -fsS http://127.0.0.1:18080/health 2>/dev/null); then
