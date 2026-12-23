@@ -158,3 +158,4 @@ coverage/
 
 # SBOM local outputs
 sbom/
+dora/

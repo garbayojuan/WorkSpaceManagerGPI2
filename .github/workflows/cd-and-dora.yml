@@ -1,0 +1,185 @@
+name: CD Release & DORA Metrics
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag SemVer a desplegar (ej. v1.0.0)"
+        required: true
+        type: string
+      base_ref:
+        description: "Commit base para primer Lead Time (ej. 0e738a6)"
+        required: false
+        default: ""
+        type: string
+      simulate_failure:
+        description: "Simular fallo en smoke test (prueba CFR e Issue incidente)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+      environment:
+        description: "Entorno destino"
+        required: false
+        default: "production"
+        type: choice
+        options: ["production", "staging"]
+permissions:
+  contents: write
+  packages: write
+  deployments: write
+  issues: write
+  pull-requests: read
+concurrency:
+  group: cd-${{ github.event.inputs.environment || 'production' }}
+  cancel-in-progress: false
+jobs:
+  deploy-and-track:
+    name: Build, Smoke Test, GHCR, Release & DORA
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+            ENV_NAME="${{ github.event.inputs.environment }}"
+            SIM_FAIL="${{ github.event.inputs.simulate_failure }}"
+            BASE_REF="${{ github.event.inputs.base_ref }}"
+          else
+            TAG="$GITHUB_REF_NAME"
+            ENV_NAME="production"
+            SIM_FAIL="false"
+            BASE_REF=""
+          fi
+          REPO_LC="$(echo "$GITHUB_REPOSITORY" | tr "[:upper:]" "[:lower:]")"
+          IMAGE="ghcr.io/${REPO_LC}/api-gateway"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          {
+            echo "tag=$TAG"
+            echo "env_name=$ENV_NAME"
+            echo "sim_fail=$SIM_FAIL"
+            echo "base_ref=$BASE_REF"
+            echo "image=$IMAGE"
+            echo "short_sha=$SHORT_SHA"
+            echo "run_url=$RUN_URL"
+          } >> "$GITHUB_OUTPUT"
+      - name: Ensure DORA ticketing labels
+        run: |
+          gh label create "incident" --color "B60205" --description "Incidencia de produccion para calculo de MTTR" --force || true
+          gh label create "change-failure" --color "D93F0B" --description "Despliegue fallido o rollback/hotfix (CFR)" --force || true
+          gh label create "hotfix" --color "FBCA04" --description "Correccion urgente en produccion" --force || true
+      - name: Create GitHub Deployment (in_progress)
+        id: deploy
+        env:
+          D_TAG: ${{ steps.meta.outputs.tag }}
+          D_ENV: ${{ steps.meta.outputs.env_name }}
+          D_BASE: ${{ steps.meta.outputs.base_ref }}
+          D_SIM: ${{ steps.meta.outputs.sim_fail }}
+          D_RUN: ${{ steps.meta.outputs.run_url }}
+        run: |
+          PAYLOAD=$(python3 -c "import json,os; print(json.dumps({\"ref\":os.environ[\"GITHUB_SHA\"],\"environment\":os.environ[\"D_ENV\"],\"auto_merge\":False,\"required_contexts\":[],\"description\":\"Deploy \"+os.environ[\"D_TAG\"]+\" (api-gateway)\",\"payload\":{\"release_tag\":os.environ[\"D_TAG\"],\"base_ref\":os.environ[\"D_BASE\"],\"service\":\"api-gateway\",\"simulated_failure\":os.environ[\"D_SIM\"]==\"true\"}}))")
+          DEP_ID=$(gh api --method POST "repos/$GITHUB_REPOSITORY/deployments" --input - <<< "$PAYLOAD" --jq .id)
+          echo "deployment_id=$DEP_ID" >> "$GITHUB_OUTPUT"
+          ST_PAYLOAD=$(python3 -c "import json,os; print(json.dumps({\"state\":\"in_progress\",\"description\":\"Desplegando \"+os.environ[\"D_TAG\"],\"log_url\":os.environ[\"D_RUN\"]}))")
+          gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$DEP_ID/statuses" --input - <<< "$ST_PAYLOAD" >/dev/null
+          echo "Deployment #$DEP_ID creado (in_progress) para $D_TAG en $D_ENV"
+      - name: Build api-gateway Docker image
+        run: |
+          docker build -f services/api-gateway/Dockerfile -t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}" -t "${{ steps.meta.outputs.image }}:sha-${{ steps.meta.outputs.short_sha }}" .
+      - name: Run smoke test (/health)
+        id: smoke
+        run: |
+          if [ "${{ steps.meta.outputs.sim_fail }}" = "true" ]; then
+            echo "SIMULATED_FAILURE=true: fallo critico simulado en /health para validar CFR y MTTR"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "reason=Fallo critico simulado en smoke test /health" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docker rm -f api-gw-smoke >/dev/null 2>&1 || true
+          docker run -d --name api-gw-smoke -e ASPNETCORE_ENVIRONMENT=Production -e ASPNETCORE_URLS=http://+:8080 -p 127.0.0.1:18080:8080 "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}"
+          OK=false
+          for i in $(seq 1 20); do
+            if BODY=$(curl -fsS http://127.0.0.1:18080/health 2>/dev/null); then
+              echo "Smoke test OK (intento $i): $BODY"
+              OK=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$OK" = "false" ]; then
+            echo "=== LOGS api-gw-smoke ==="
+            docker logs api-gw-smoke || true
+          fi
+          docker rm -f api-gw-smoke >/dev/null 2>&1 || true
+          echo "ok=$OK" >> "$GITHUB_OUTPUT"
+          echo "reason=Endpoint /health no respondio 200 OK" >> "$GITHUB_OUTPUT"
+      - name: Publish GHCR, Release, mark success & close open incidents
+        if: steps.smoke.outputs.ok == 'true'
+        env:
+          D_TAG: ${{ steps.meta.outputs.tag }}
+          D_IMG: ${{ steps.meta.outputs.image }}
+          D_SHA: ${{ steps.meta.outputs.short_sha }}
+          D_RUN: ${{ steps.meta.outputs.run_url }}
+          D_DEP: ${{ steps.deploy.outputs.deployment_id }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$D_IMG:$D_TAG"
+          docker push "$D_IMG:sha-$D_SHA"
+          if ! gh release view "$D_TAG" >/dev/null 2>&1; then
+            gh release create "$D_TAG" --target "$GITHUB_SHA" --title "$D_TAG" --generate-notes
+          fi
+          REL_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${D_TAG}"
+          ST_OK=$(REL_URL="$REL_URL" python3 -c "import json,os; print(json.dumps({\"state\":\"success\",\"description\":\"Release \"+os.environ[\"D_TAG\"]+\" desplegada\",\"environment_url\":os.environ[\"REL_URL\"],\"log_url\":os.environ[\"D_RUN\"]}))")
+          gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$D_DEP/statuses" --input - <<< "$ST_OK" >/dev/null
+          OPEN_INC=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=incident&per_page=100")
+          echo "$OPEN_INC" | python3 -c "import json,sys,os,subprocess; from datetime import datetime,timezone; items=[i for i in json.load(sys.stdin) if \"pull_request\" not in i]; now=datetime.now(timezone.utc); tag=os.environ[\"D_TAG\"]; url=os.environ[\"D_RUN\"]; [(subprocess.run([\"gh\",\"issue\",\"comment\",str(i[\"number\"]),\"--body\",\"Servicio restaurado por release \"+tag+\" (\"+url+\"). MTTR: \"+str(max(0,int((now-datetime.fromisoformat(i[\"created_at\"].replace(\"Z\",\"+00:00\"))).total_seconds())))+\" s.\"],check=True), subprocess.run([\"gh\",\"issue\",\"close\",str(i[\"number\"])],check=True), print(\"Cerrado incidente #\"+str(i[\"number\"]))) for i in items]"
+      - name: Mark failure & open incident ticket
+        if: steps.smoke.outputs.ok != 'true'
+        env:
+          D_TAG: ${{ steps.meta.outputs.tag }}
+          D_ENV: ${{ steps.meta.outputs.env_name }}
+          D_RUN: ${{ steps.meta.outputs.run_url }}
+          D_DEP: ${{ steps.deploy.outputs.deployment_id }}
+          D_REASON: ${{ steps.smoke.outputs.reason }}
+        run: |
+          REASON_TXT="${D_REASON:-Fallo en build Docker}"
+          ST_FAIL=$(REASON_TXT="$REASON_TXT" python3 -c "import json,os; print(json.dumps({\"state\":\"failure\",\"description\":os.environ[\"REASON_TXT\"][:130],\"log_url\":os.environ[\"D_RUN\"]}))")
+          gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$D_DEP/statuses" --input - <<< "$ST_FAIL" >/dev/null
+          EXISTS=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=incident&per_page=100" | python3 -c "import json,sys,os; m=\"<!-- dora-deploy:\"+os.environ[\"D_TAG\"]+\" -->\"; print(sum(1 for i in json.load(sys.stdin) if \"pull_request\" not in i and m in (i.get(\"body\") or \"\")))")
+          if [ "$EXISTS" -eq 0 ]; then
+            {
+              echo "<!-- dora-deploy:${D_TAG} -->"
+              echo "### Incidente automatico de despliegue"
+              echo "- Deploy ref: ${D_TAG}"
+              echo "- Commit SHA: ${GITHUB_SHA}"
+              echo "- Entorno: ${D_ENV}"
+              echo "- Motivo: ${REASON_TXT}"
+              echo "- Ejecucion CI/CD: ${D_RUN}"
+              echo ""
+              echo "Se cerrara automaticamente cuando el siguiente despliegue exitoso restaure el servicio (calculo de MTTR)."
+            } > /tmp/dora-incident.md
+            gh issue create --title "Incidente en ${D_ENV}: fallo despliegue ${D_TAG}" --body-file /tmp/dora-incident.md --label incident --label change-failure
+          fi
+          exit 1
+      - name: Compute DORA metrics & publish summary
+        if: always()
+        run: |
+          mkdir -p dora
+          python3 scripts/dora_metrics.py --repo "$GITHUB_REPOSITORY" --env "${{ steps.meta.outputs.env_name }}" --out-dir dora
+          cat dora/dora-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload DORA artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dora-metrics-report
+          path: dora/
+          retention-days: 30

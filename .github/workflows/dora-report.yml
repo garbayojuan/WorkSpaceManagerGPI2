@@ -1,0 +1,35 @@
+name: DORA Metrics Report
+on:
+  issues:
+    types: [opened, closed, labeled, unlabeled]
+  deployment_status:
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  deployments: read
+  issues: read
+jobs:
+  collect-dora:
+    name: Collect & Publish DORA Metrics
+    if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'incident') || contains(github.event.issue.labels.*.name, 'change-failure') || github.event.label.name == 'incident' || github.event.label.name == 'change-failure'
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Generate DORA report (JSON, Markdown, HTML)
+        run: |
+          mkdir -p dora
+          python3 scripts/dora_metrics.py --repo "$GITHUB_REPOSITORY" --env production --out-dir dora
+          cat dora/dora-report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload DORA artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dora-metrics-report
+          path: dora/
+          retention-days: 30
